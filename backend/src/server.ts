@@ -4291,6 +4291,17 @@ app.get(
           createdAt: "desc",
         },
         include: {
+          revisions: {
+            orderBy: {
+              revisionNumber: "desc",
+            },
+            select: {
+              id: true,
+              revisionNumber: true,
+              status: true,
+              approvedAt: true,
+            },
+          },
           client: true,
           protocol: {
             include: {

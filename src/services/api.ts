@@ -1882,6 +1882,12 @@ extendContractPaymentDueDate(
   );
 },
 
+approveContractDraft(id: number) {
+  return request(`/contracts/${id}/approve-draft`, {
+    method: "POST",
+  });
+},
+
 signContractor(id: number) {
   return request(`/contracts/${id}/sign-contractor`, {
     method: "POST",
