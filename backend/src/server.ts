@@ -3336,6 +3336,26 @@ async function generateSignedContractPdf(
       }
     );
 
+  // O PDF final é assinado com o e-CNPJ da CONTRATADA
+  // (PAdES, ICP-Brasil), como o recibo financeiro.
+  const contractPdfSigner =
+    pdfSignerInfo();
+
+  if (contractPdfSigner) {
+    doc
+      .moveDown(0.6)
+      .font("Helvetica")
+      .fontSize(8.5)
+      .fillColor("#1f5135")
+      .text(
+        `Assinado digitalmente pela CONTRATADA (${contractPdfSigner.subjectName}) com certificado ICP-Brasil (e-CNPJ). Valide em validar.iti.gov.br.`,
+        {
+          align:
+            "center",
+        }
+      );
+  }
+
   doc.end();
 
   /*
@@ -3357,6 +3377,33 @@ async function generateSignedContractPdf(
       );
     }
   );
+
+  if (contractPdfSigner) {
+    const signedPdf =
+      await signPdfBuffer(
+        fs.readFileSync(filePath),
+        {
+          reason:
+            `Contrato ${signedContractData.contractNumber} - assinatura da CONTRATADA`,
+          location:
+            `${signedCompany.city || "Macapá"}/${signedCompany.state || "AP"}`,
+          contactInfo:
+            signedCompany.email || "",
+        }
+      );
+
+    if (signedPdf.signed) {
+      fs.writeFileSync(
+        filePath,
+        signedPdf.buffer
+      );
+    } else {
+      console.error(
+        `PDF do contrato ${signedContractData.contractNumber} ficou sem assinatura ICP:`,
+        signedPdf.error || "certificado indisponível"
+      );
+    }
+  }
 
   /*
    * Somente após o PDF existir integralmente
