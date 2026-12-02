@@ -1061,6 +1061,13 @@ type BackendContract = {
   paymentMode?: string | null;
 
 
+  revisions?: Array<{
+    id: number;
+    revisionNumber: number;
+    status: string;
+    approvedAt?: string | null;
+  }>;
+
   approvedRevision?: {
     id: number;
     revisionNumber: number;
@@ -6883,6 +6890,38 @@ const hasAcceptedProposalPendingContract = Boolean(acceptedProposal);
     }
   }
 
+  async function handleApproveDraft(contract: BackendContract) {
+    const confirmed = window.confirm(
+      `Aprovar a minuta do contrato ${contract.contractNumber}?\n\n` +
+        `O texto atual das cláusulas será congelado (hash de integridade) e o contrato ficará liberado para a assinatura da CONTRATADA e para o link do cliente.`
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setSaving(true);
+      setError("");
+      setSuccess("");
+
+      await api.approveContractDraft(contract.id);
+
+      setSuccess(
+        `Minuta do contrato ${contract.contractNumber} aprovada. Agora assine pela CONTRATADA e envie o link ao cliente.`
+      );
+
+      await loadData();
+      await onReload?.();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Erro ao aprovar a minuta do contrato."
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleSendContract(contract: BackendContract) {
     const confirmed = window.confirm(
       `Deseja enviar o contrato ${contract.contractNumber} para o e-mail do cliente?`
@@ -7033,6 +7072,24 @@ const hasAcceptedProposalPendingContract = Boolean(acceptedProposal);
                   <td>
                     <div className="table-actions">
                       {contract.status === "GERADO" &&
+                        !contract.revisions?.some(
+                          (revision) => revision.status === "APROVADA"
+                        ) && (
+                          <button
+                            className="mini-button"
+                            type="button"
+                            disabled={saving}
+                            onClick={() => handleApproveDraft(contract)}
+                            title="Libera a assinatura e o link do cliente"
+                          >
+                            Aprovar minuta
+                          </button>
+                        )}
+
+                      {contract.status === "GERADO" &&
+                        contract.revisions?.some(
+                          (revision) => revision.status === "APROVADA"
+                        ) &&
                         !contract.signatures?.some(
                           (signature) =>
                             signature.signerRole === "CONTRATADA"

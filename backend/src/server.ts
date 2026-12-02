@@ -69,7 +69,10 @@ import { releasePartnerCommissionForEntryPayment } from "./modules/partners/part
 import { createContractTemplateRouter } from "./routes/contractTemplates";
 import { createClauseLibraryRouter } from "./routes/clauseLibrary";
 import { createContractDraftRouter } from "./routes/contractDrafts";
-import { createContractRevisionWorkflowRouter } from "./routes/contractRevisionWorkflow";
+import {
+  createContractRevisionWorkflowRouter,
+  ensureApprovedContractRevision,
+} from "./routes/contractRevisionWorkflow";
 
 
 import {
@@ -3333,6 +3336,26 @@ async function generateSignedContractPdf(
       }
     );
 
+  // O PDF final é assinado com o e-CNPJ da CONTRATADA
+  // (PAdES, ICP-Brasil), como o recibo financeiro.
+  const contractPdfSigner =
+    pdfSignerInfo();
+
+  if (contractPdfSigner) {
+    doc
+      .moveDown(0.6)
+      .font("Helvetica")
+      .fontSize(8.5)
+      .fillColor("#1f5135")
+      .text(
+        `Assinado digitalmente pela CONTRATADA (${contractPdfSigner.subjectName}) com certificado ICP-Brasil (e-CNPJ). Valide em validar.iti.gov.br.`,
+        {
+          align:
+            "center",
+        }
+      );
+  }
+
   doc.end();
 
   /*
@@ -3354,6 +3377,33 @@ async function generateSignedContractPdf(
       );
     }
   );
+
+  if (contractPdfSigner) {
+    const signedPdf =
+      await signPdfBuffer(
+        fs.readFileSync(filePath),
+        {
+          reason:
+            `Contrato ${signedContractData.contractNumber} - assinatura da CONTRATADA`,
+          location:
+            `${signedCompany.city || "Macapá"}/${signedCompany.state || "AP"}`,
+          contactInfo:
+            signedCompany.email || "",
+        }
+      );
+
+    if (signedPdf.signed) {
+      fs.writeFileSync(
+        filePath,
+        signedPdf.buffer
+      );
+    } else {
+      console.error(
+        `PDF do contrato ${signedContractData.contractNumber} ficou sem assinatura ICP:`,
+        signedPdf.error || "certificado indisponível"
+      );
+    }
+  }
 
   /*
    * Somente após o PDF existir integralmente
@@ -3461,6 +3511,72 @@ function formatDateBR(value: Date | string | null | undefined) {
   });
 }
 
+/*
+ * Objeto do contrato montado a partir da proposta aceita:
+ * descrição, escopo técnico e itens (com a descrição de cada
+ * um), como o cliente viu na proposta.
+ */
+function normalizeContractText(value?: string | null) {
+  return String(value || "")
+    .replace(/\r\n/g, "\n")
+    .trim();
+}
+
+function formatProposalItemsForContract(
+  items?: Array<{
+    serviceName: string;
+    description?: string | null;
+    quantity?: number | null;
+    sortOrder?: number | null;
+  }> | null
+) {
+  return [...(items || [])]
+    .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
+    .map((item, index) => {
+      const quantity =
+        item.quantity && item.quantity > 1
+          ? ` (quantidade: ${item.quantity})`
+          : "";
+      const description = normalizeContractText(item.description);
+
+      return `${index + 1}. ${normalizeContractText(item.serviceName)}${quantity}${
+        description ? `: ${description}` : ""
+      }`;
+    })
+    .join("\n");
+}
+
+function buildContractObjectText(params: {
+  serviceName: string;
+  proposalNumber: string;
+  protocolNumber: string;
+  description?: string | null;
+  technicalScope?: string | null;
+  items?: Parameters<typeof formatProposalItemsForContract>[0];
+}) {
+  const description = normalizeContractText(params.description);
+  const technicalScope = normalizeContractText(params.technicalScope);
+  const itemsText = formatProposalItemsForContract(params.items);
+
+  const parts = [
+    `O presente contrato tem por objeto a prestação de serviços técnicos de ${params.serviceName} pela CONTRATADA ao CONTRATANTE, conforme a proposta comercial ${params.proposalNumber}, aceita pelo CONTRATANTE e vinculada ao protocolo ${params.protocolNumber}, que integra este contrato.`,
+  ];
+
+  if (description) {
+    parts.push(`Descrição dos serviços: ${description}`);
+  }
+
+  if (technicalScope && technicalScope !== description) {
+    parts.push(`Escopo técnico: ${technicalScope}`);
+  }
+
+  if (itemsText) {
+    parts.push(`Serviços contratados:\n${itemsText}`);
+  }
+
+  return parts.join("\n\n");
+}
+
 function buildContractHtmlSnapshot(params: {
   contractNumber: string;
   proposalNumber: string;
@@ -3557,7 +3673,7 @@ function buildContractHtmlSnapshot(params: {
       <p><strong>Endereço:</strong> ${params.clientAddress || "-"}</p>
 
       <h2>Objeto</h2>
-      <p>${params.objectText}</p>
+      <p>${escapeHtml(params.objectText).replace(/\n/g, "<br />")}</p>
 
       <h2>Obrigações</h2>
       <p>${params.obligationsText}</p>
@@ -3746,7 +3862,14 @@ app.post(
 
       const objectText =
         req.body?.objectText ||
-        `Prestação de serviços técnicos relacionados a ${proposal.protocol.serviceType.name}, conforme proposta comercial ${proposal.proposalNumber} vinculada ao protocolo ${proposal.protocol.protocolNumber}.`;
+        buildContractObjectText({
+          serviceName: proposal.protocol.serviceType.name,
+          proposalNumber: proposal.proposalNumber,
+          protocolNumber: proposal.protocol.protocolNumber,
+          description: proposal.description,
+          technicalScope: proposal.technicalScope,
+          items: proposal.items,
+        });
 
       const obligationsText =
         req.body?.obligationsText ||
@@ -3868,6 +3991,18 @@ app.post(
 
         SERVICO_NOME:
           proposal.protocol.serviceType.name,
+
+        OBJETO_CONTRATO:
+          objectText,
+
+        PROPOSTA_DESCRICAO:
+          proposal.description || "",
+
+        PROPOSTA_ESCOPO:
+          proposal.technicalScope || "",
+
+        PROPOSTA_ITENS:
+          formatProposalItemsForContract(proposal.items),
 
         VALOR_TOTAL:
           formatCurrencyBRFromCents(
@@ -4102,6 +4237,24 @@ app.post(
         },
       });
 
+      // A assinatura, o envio e o link público exigem uma
+      // revisão APROVADA. Aprovamos a minuta já na geração
+      // para o contrato não nascer travado.
+      try {
+        await ensureApprovedContractRevision({
+          prisma,
+          contractId: contract.id,
+          user: req.user,
+          ipAddress: req.ip,
+          origin: "geração automática do contrato",
+        });
+      } catch (approveError) {
+        console.error(
+          `Contrato ${contract.contractNumber} gerado, mas a minuta não foi aprovada automaticamente:`,
+          approveError
+        );
+      }
+
       await prisma.proposal.update({
         where: {
           id: proposal.id,
@@ -4291,6 +4444,17 @@ app.get(
           createdAt: "desc",
         },
         include: {
+          revisions: {
+            orderBy: {
+              revisionNumber: "desc",
+            },
+            select: {
+              id: true,
+              revisionNumber: true,
+              status: true,
+              approvedAt: true,
+            },
+          },
           client: true,
           protocol: {
             include: {
