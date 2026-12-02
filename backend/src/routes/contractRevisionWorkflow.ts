@@ -817,31 +817,23 @@ export function createContractRevisionWorkflowRouter({
           });
         }
 
-        const contract =
-          await prisma.contract.findUnique({
-            where: { id: contractId },
-            include: {
-              revisions: {
-                orderBy: { revisionNumber: "desc" },
-                include: {
-                  clauses: {
-                    orderBy: [
-                      { sortOrder: "asc" },
-                      { id: "asc" },
-                    ],
-                  },
-                },
-              },
-            },
+        const approved =
+          await ensureApprovedContractRevision({
+            prisma,
+            contractId,
+            user: req.user,
+            ipAddress: req.ip,
           });
 
-        if (!contract) {
+        return res.json(approved);
+      } catch (error: any) {
+        if (error?.message === "CONTRACT_NOT_FOUND") {
           return res.status(404).json({
             message: "Contrato não encontrado.",
           });
         }
 
-        if (contract.status !== "GERADO") {
+        if (error?.message === "CONTRACT_NOT_GERADO") {
           return res.status(409).json({
             code: "CONTRACT_REVISION_WORKFLOW_LOCKED",
             message:
@@ -849,172 +841,6 @@ export function createContractRevisionWorkflowRouter({
           });
         }
 
-        const alreadyApproved =
-          contract.revisions.find(
-            (revision) =>
-              revision.status === "APROVADA"
-          );
-
-        const pending =
-          contract.revisions.find(
-            (revision) =>
-              revision.status === "RASCUNHO" ||
-              revision.status === "EM_REVISAO"
-          );
-
-        if (alreadyApproved && !pending) {
-          return res.json(alreadyApproved);
-        }
-
-        const fallbackClauses = [
-          ["OBJETO", "Do objeto", contract.objectText],
-          ["OBRIGACOES", "Das obrigações", contract.obligationsText],
-          ["PAGAMENTO", "Do pagamento", contract.paymentText],
-          ["PRAZO", "Do prazo", contract.deadlineText],
-          ["DISPOSICOES_GERAIS", "Das disposições gerais", contract.legalText],
-        ]
-          .filter(([, , body]) =>
-            typeof body === "string" && body.trim()
-          )
-          .map(([clauseKey, title, body], index) => ({
-            templateClauseId: null,
-            libraryClauseId: null,
-            clauseKey: clauseKey as string,
-            title: `Cláusula ${index + 1}ª — ${title}`,
-            body: String(body).trim(),
-            sortOrder: (index + 1) * 10,
-            source: "SISTEMA" as const,
-            required: true,
-          }));
-
-        const approvedAt = new Date();
-
-        const approved =
-          await prisma.$transaction(async (tx) => {
-            let target = pending || null;
-
-            if (!target) {
-              if (fallbackClauses.length === 0) {
-                throw new Error("CONTRACT_DRAFT_EMPTY");
-              }
-
-              const nextNumber =
-                (contract.revisions[0]?.revisionNumber || 0) + 1;
-
-              target =
-                await tx.contractRevision.create({
-                  data: {
-                    contractId,
-                    revisionNumber: nextNumber,
-                    status: "RASCUNHO",
-                    title: `Minuta inicial — ${contract.contractNumber}`,
-                    changeReason:
-                      "Minuta criada a partir dos textos do contrato (contrato gerado sem modelo contratual).",
-                    htmlSnapshot: contract.htmlSnapshot,
-                    createdById: req.user?.id || null,
-                    clauses: { create: fallbackClauses },
-                  },
-                  include: {
-                    clauses: {
-                      orderBy: [
-                        { sortOrder: "asc" },
-                        { id: "asc" },
-                      ],
-                    },
-                  },
-                });
-            } else if (target.clauses.length === 0) {
-              if (fallbackClauses.length === 0) {
-                throw new Error("CONTRACT_DRAFT_EMPTY");
-              }
-
-              await tx.contractClause.createMany({
-                data: fallbackClauses.map((clause) => ({
-                  ...clause,
-                  revisionId: target!.id,
-                })),
-              });
-
-              target =
-                await tx.contractRevision.findUniqueOrThrow({
-                  where: { id: target.id },
-                  include: {
-                    clauses: {
-                      orderBy: [
-                        { sortOrder: "asc" },
-                        { id: "asc" },
-                      ],
-                    },
-                  },
-                });
-            }
-
-            const documentHash =
-              createContractRevisionDocumentHash({
-                contractId,
-                revisionNumber: target.revisionNumber,
-                title: target.title,
-                clauses: target.clauses.map((clause) => ({
-                  clauseKey: clause.clauseKey,
-                  title: clause.title,
-                  body: clause.body,
-                  sortOrder: clause.sortOrder,
-                  source: clause.source,
-                  required: clause.required,
-                })),
-              });
-
-            await tx.contractRevision.updateMany({
-              where: {
-                contractId,
-                status: "APROVADA",
-                id: { not: target.id },
-              },
-              data: { status: "SUPERADA" },
-            });
-
-            return tx.contractRevision.update({
-              where: { id: target.id },
-              data: {
-                status: "APROVADA",
-                approvedById: req.user?.id || null,
-                approvedAt,
-                documentHash,
-              },
-              include: {
-                clauses: {
-                  orderBy: [
-                    { sortOrder: "asc" },
-                    { id: "asc" },
-                  ],
-                },
-              },
-            });
-          });
-
-        await prisma.auditLog.create({
-          data: {
-            userId: req.user?.id || null,
-            userName: req.user?.name || null,
-            userEmail: req.user?.email || null,
-            userRole: req.user?.role || null,
-            action: "APPROVE_CONTRACT_REVISION",
-            entity: "ContractRevision",
-            entityId: String(approved.id),
-            description:
-              `Minuta (revisão ${approved.revisionNumber}) do contrato ${contract.contractNumber} aprovada pela tela do protocolo.`,
-            ipAddress: req.ip,
-            metadata: JSON.stringify({
-              contractId,
-              revisionId: approved.id,
-              revisionNumber: approved.revisionNumber,
-              documentHash: approved.documentHash,
-            }),
-          },
-        });
-
-        return res.json(approved);
-      } catch (error: any) {
         if (error?.message === "CONTRACT_DRAFT_EMPTY") {
           return res.status(409).json({
             code: "CONTRACT_REVISION_EMPTY",
@@ -1036,4 +862,215 @@ export function createContractRevisionWorkflowRouter({
   );
 
   return router;
+}
+
+// ======================================================
+// GARANTIR MINUTA APROVADA
+//
+// Usado pelo botão "Aprovar minuta" e pela geração do
+// contrato, para que nenhum contrato fique sem revisão
+// APROVADA (assinatura, envio e link público exigem).
+// ======================================================
+
+export async function ensureApprovedContractRevision(params: {
+  prisma: PrismaClient;
+  contractId: number;
+  user?: { id?: number | null; name?: string | null; email?: string | null; role?: string | null } | null;
+  ipAddress?: string | null;
+  origin?: string;
+}) {
+  const { prisma, contractId, user, ipAddress } = params;
+  const origin = params.origin || "tela do protocolo";
+
+  const contract =
+    await prisma.contract.findUnique({
+      where: { id: contractId },
+      include: {
+        revisions: {
+          orderBy: { revisionNumber: "desc" },
+          include: {
+            clauses: {
+              orderBy: [
+                { sortOrder: "asc" },
+                { id: "asc" },
+              ],
+            },
+          },
+        },
+      },
+    });
+
+  if (!contract) {
+    throw new Error("CONTRACT_NOT_FOUND");
+  }
+
+  if (contract.status !== "GERADO") {
+    throw new Error("CONTRACT_NOT_GERADO");
+  }
+
+  const alreadyApproved =
+    contract.revisions.find(
+      (revision) =>
+        revision.status === "APROVADA"
+    );
+
+  const pending =
+    contract.revisions.find(
+      (revision) =>
+        revision.status === "RASCUNHO" ||
+        revision.status === "EM_REVISAO"
+    );
+
+  if (alreadyApproved && !pending) {
+    return alreadyApproved;
+  }
+
+  const fallbackClauses = [
+    ["OBJETO", "Do objeto", contract.objectText],
+    ["OBRIGACOES", "Das obrigações", contract.obligationsText],
+    ["PAGAMENTO", "Do pagamento", contract.paymentText],
+    ["PRAZO", "Do prazo", contract.deadlineText],
+    ["DISPOSICOES_GERAIS", "Das disposições gerais", contract.legalText],
+  ]
+    .filter(([, , body]) =>
+      typeof body === "string" && body.trim()
+    )
+    .map(([clauseKey, title, body], index) => ({
+      templateClauseId: null,
+      libraryClauseId: null,
+      clauseKey: clauseKey as string,
+      title: `Cláusula ${index + 1}ª — ${title}`,
+      body: String(body).trim(),
+      sortOrder: (index + 1) * 10,
+      source: "SISTEMA" as const,
+      required: true,
+    }));
+
+  const approvedAt = new Date();
+
+  const approved =
+    await prisma.$transaction(async (tx) => {
+      let target = pending || null;
+
+      if (!target) {
+        if (fallbackClauses.length === 0) {
+          throw new Error("CONTRACT_DRAFT_EMPTY");
+        }
+
+        const nextNumber =
+          (contract.revisions[0]?.revisionNumber || 0) + 1;
+
+        target =
+          await tx.contractRevision.create({
+            data: {
+              contractId,
+              revisionNumber: nextNumber,
+              status: "RASCUNHO",
+              title: `Minuta inicial — ${contract.contractNumber}`,
+              changeReason:
+                "Minuta criada a partir dos textos do contrato (contrato gerado sem modelo contratual).",
+              htmlSnapshot: contract.htmlSnapshot,
+              createdById: user?.id || null,
+              clauses: { create: fallbackClauses },
+            },
+            include: {
+              clauses: {
+                orderBy: [
+                  { sortOrder: "asc" },
+                  { id: "asc" },
+                ],
+              },
+            },
+          });
+      } else if (target.clauses.length === 0) {
+        if (fallbackClauses.length === 0) {
+          throw new Error("CONTRACT_DRAFT_EMPTY");
+        }
+
+        await tx.contractClause.createMany({
+          data: fallbackClauses.map((clause) => ({
+            ...clause,
+            revisionId: target!.id,
+          })),
+        });
+
+        target =
+          await tx.contractRevision.findUniqueOrThrow({
+            where: { id: target.id },
+            include: {
+              clauses: {
+                orderBy: [
+                  { sortOrder: "asc" },
+                  { id: "asc" },
+                ],
+              },
+            },
+          });
+      }
+
+      const documentHash =
+        createContractRevisionDocumentHash({
+          contractId,
+          revisionNumber: target.revisionNumber,
+          title: target.title,
+          clauses: target.clauses.map((clause) => ({
+            clauseKey: clause.clauseKey,
+            title: clause.title,
+            body: clause.body,
+            sortOrder: clause.sortOrder,
+            source: clause.source,
+            required: clause.required,
+          })),
+        });
+
+      await tx.contractRevision.updateMany({
+        where: {
+          contractId,
+          status: "APROVADA",
+          id: { not: target.id },
+        },
+        data: { status: "SUPERADA" },
+      });
+
+      return tx.contractRevision.update({
+        where: { id: target.id },
+        data: {
+          status: "APROVADA",
+          approvedById: user?.id || null,
+          approvedAt,
+          documentHash,
+        },
+        include: {
+          clauses: {
+            orderBy: [
+              { sortOrder: "asc" },
+              { id: "asc" },
+            ],
+          },
+        },
+      });
+    });
+
+  await prisma.auditLog.create({
+    data: {
+      userId: user?.id || null,
+      userName: user?.name || null,
+      userEmail: user?.email || null,
+      userRole: user?.role || null,
+      action: "APPROVE_CONTRACT_REVISION",
+      entity: "ContractRevision",
+      entityId: String(approved.id),
+      description:
+        `Minuta (revisão ${approved.revisionNumber}) do contrato ${contract.contractNumber} aprovada (${origin}).`,
+      ipAddress: ipAddress || null,
+      metadata: JSON.stringify({
+        contractId,
+        revisionId: approved.id,
+        revisionNumber: approved.revisionNumber,
+        documentHash: approved.documentHash,
+      }),
+    },
+  });
+
+  return approved;
 }

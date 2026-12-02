@@ -69,7 +69,10 @@ import { releasePartnerCommissionForEntryPayment } from "./modules/partners/part
 import { createContractTemplateRouter } from "./routes/contractTemplates";
 import { createClauseLibraryRouter } from "./routes/clauseLibrary";
 import { createContractDraftRouter } from "./routes/contractDrafts";
-import { createContractRevisionWorkflowRouter } from "./routes/contractRevisionWorkflow";
+import {
+  createContractRevisionWorkflowRouter,
+  ensureApprovedContractRevision,
+} from "./routes/contractRevisionWorkflow";
 
 
 import {
@@ -4101,6 +4104,24 @@ app.post(
           },
         },
       });
+
+      // A assinatura, o envio e o link público exigem uma
+      // revisão APROVADA. Aprovamos a minuta já na geração
+      // para o contrato não nascer travado.
+      try {
+        await ensureApprovedContractRevision({
+          prisma,
+          contractId: contract.id,
+          user: req.user,
+          ipAddress: req.ip,
+          origin: "geração automática do contrato",
+        });
+      } catch (approveError) {
+        console.error(
+          `Contrato ${contract.contractNumber} gerado, mas a minuta não foi aprovada automaticamente:`,
+          approveError
+        );
+      }
 
       await prisma.proposal.update({
         where: {
