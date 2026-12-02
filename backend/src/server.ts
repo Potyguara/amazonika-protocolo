@@ -3464,6 +3464,72 @@ function formatDateBR(value: Date | string | null | undefined) {
   });
 }
 
+/*
+ * Objeto do contrato montado a partir da proposta aceita:
+ * descrição, escopo técnico e itens (com a descrição de cada
+ * um), como o cliente viu na proposta.
+ */
+function normalizeContractText(value?: string | null) {
+  return String(value || "")
+    .replace(/\r\n/g, "\n")
+    .trim();
+}
+
+function formatProposalItemsForContract(
+  items?: Array<{
+    serviceName: string;
+    description?: string | null;
+    quantity?: number | null;
+    sortOrder?: number | null;
+  }> | null
+) {
+  return [...(items || [])]
+    .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
+    .map((item, index) => {
+      const quantity =
+        item.quantity && item.quantity > 1
+          ? ` (quantidade: ${item.quantity})`
+          : "";
+      const description = normalizeContractText(item.description);
+
+      return `${index + 1}. ${normalizeContractText(item.serviceName)}${quantity}${
+        description ? `: ${description}` : ""
+      }`;
+    })
+    .join("\n");
+}
+
+function buildContractObjectText(params: {
+  serviceName: string;
+  proposalNumber: string;
+  protocolNumber: string;
+  description?: string | null;
+  technicalScope?: string | null;
+  items?: Parameters<typeof formatProposalItemsForContract>[0];
+}) {
+  const description = normalizeContractText(params.description);
+  const technicalScope = normalizeContractText(params.technicalScope);
+  const itemsText = formatProposalItemsForContract(params.items);
+
+  const parts = [
+    `O presente contrato tem por objeto a prestação de serviços técnicos de ${params.serviceName} pela CONTRATADA ao CONTRATANTE, conforme a proposta comercial ${params.proposalNumber}, aceita pelo CONTRATANTE e vinculada ao protocolo ${params.protocolNumber}, que integra este contrato.`,
+  ];
+
+  if (description) {
+    parts.push(`Descrição dos serviços: ${description}`);
+  }
+
+  if (technicalScope && technicalScope !== description) {
+    parts.push(`Escopo técnico: ${technicalScope}`);
+  }
+
+  if (itemsText) {
+    parts.push(`Serviços contratados:\n${itemsText}`);
+  }
+
+  return parts.join("\n\n");
+}
+
 function buildContractHtmlSnapshot(params: {
   contractNumber: string;
   proposalNumber: string;
@@ -3560,7 +3626,7 @@ function buildContractHtmlSnapshot(params: {
       <p><strong>Endereço:</strong> ${params.clientAddress || "-"}</p>
 
       <h2>Objeto</h2>
-      <p>${params.objectText}</p>
+      <p>${escapeHtml(params.objectText).replace(/\n/g, "<br />")}</p>
 
       <h2>Obrigações</h2>
       <p>${params.obligationsText}</p>
@@ -3749,7 +3815,14 @@ app.post(
 
       const objectText =
         req.body?.objectText ||
-        `Prestação de serviços técnicos relacionados a ${proposal.protocol.serviceType.name}, conforme proposta comercial ${proposal.proposalNumber} vinculada ao protocolo ${proposal.protocol.protocolNumber}.`;
+        buildContractObjectText({
+          serviceName: proposal.protocol.serviceType.name,
+          proposalNumber: proposal.proposalNumber,
+          protocolNumber: proposal.protocol.protocolNumber,
+          description: proposal.description,
+          technicalScope: proposal.technicalScope,
+          items: proposal.items,
+        });
 
       const obligationsText =
         req.body?.obligationsText ||
@@ -3871,6 +3944,18 @@ app.post(
 
         SERVICO_NOME:
           proposal.protocol.serviceType.name,
+
+        OBJETO_CONTRATO:
+          objectText,
+
+        PROPOSTA_DESCRICAO:
+          proposal.description || "",
+
+        PROPOSTA_ESCOPO:
+          proposal.technicalScope || "",
+
+        PROPOSTA_ITENS:
+          formatProposalItemsForContract(proposal.items),
 
         VALOR_TOTAL:
           formatCurrencyBRFromCents(
