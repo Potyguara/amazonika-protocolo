@@ -834,13 +834,13 @@ async function buildDailyDigest(
     );
   }
 
-  // Lembretes de pagamento: gerente e secretária.
-  if (user.role === "GERENTE" || user.role === "SECRETARIA") {
+  // Lembretes de pagamento/recebimento: só gerente. A secretária recebe na
+  // agenda apenas as demandas atribuídas a ela e as viagens em que está escalada.
+  if (user.role === "GERENTE") {
     const due = await prisma.financialTransaction.findMany({
       where: {
         status: "PENDENTE",
         dueDate: { not: null, lte: endOfToday },
-        ...(user.role === "SECRETARIA" ? { source: { not: "SALARIO" } } : {}),
       },
       include: { client: { select: { name: true } } },
       orderBy: { dueDate: "asc" },
