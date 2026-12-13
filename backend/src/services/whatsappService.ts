@@ -96,7 +96,7 @@ export async function sendWhatsAppImage(
     chatId,
     base64: `data:image/png;base64,${png.toString("base64")}`,
     mimetype: "image/png",
-    caption: shortCaption,
+    ...(shortCaption ? { caption: shortCaption } : {}),
   }));
 
   if (result.ok || result.skipped) return result;

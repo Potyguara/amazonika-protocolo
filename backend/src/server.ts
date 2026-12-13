@@ -11802,13 +11802,42 @@ async function sendClientBillingWhatsApp(params: {
   }
 
   const png = params.card ? tryRenderCardPng(params.card) : null;
+
+  // Primeiro contato com este telefone: o cliente pode não ter o número da
+  // Amazonika salvo e a conversa ainda não existe. Antes do card vai o texto
+  // completo (quem é, serviço, valor, vencimento, link), para o aviso chegar
+  // legível mesmo se a imagem não aparecer.
+  let introSent = false;
+  if (png) {
+    const previous = await prisma.clientWhatsAppNotification.findFirst({
+      where: { phone, status: "SENT", id: { not: reservation.id } },
+      select: { id: true },
+    });
+
+    if (!previous) {
+      const intro = await sendWhatsAppText(phone, params.text);
+      introSent = intro.ok;
+      if (intro.ok) await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  }
+
   const result = png
-    ? await sendWhatsAppImage(phone, png, params.caption || params.text, params.text)
+    ? // Se o texto completo acabou de ir, o card vai sem repetir a legenda.
+      await sendWhatsAppImage(phone, png, introSent ? "" : params.caption || params.text, params.text)
     : await sendWhatsAppText(phone, params.text);
+
+  let followUpError: string | null = null;
 
   if (result.ok && params.followUpText) {
     await new Promise((resolve) => setTimeout(resolve, 1200));
-    await sendWhatsAppText(phone, params.followUpText).catch(() => null);
+    const followUp = await sendWhatsAppText(phone, params.followUpText).catch((error: any) => ({
+      ok: false,
+      error: error?.message || String(error),
+    }));
+    if (!followUp.ok) {
+      followUpError = followUp.error || "Falha ao enviar a mensagem seguinte.";
+      console.error("Pix copia e cola por WhatsApp não enviado:", followUpError);
+    }
   }
 
   let documentError: string | null = null;
@@ -11832,7 +11861,15 @@ async function sendClientBillingWhatsApp(params: {
       data: {
         status: "SENT",
         messageId: result.messageId || null,
-        errorText: documentError ? `Card enviado; PDF falhou: ${documentError}`.slice(0, 500) : null,
+        errorText:
+          [
+            introSent ? "Primeiro contato: texto enviado antes do card." : null,
+            followUpError ? `Card enviado; mensagem seguinte falhou: ${followUpError}` : null,
+            documentError ? `Card enviado; PDF falhou: ${documentError}` : null,
+          ]
+            .filter(Boolean)
+            .join(" ")
+            .slice(0, 500) || null,
       },
     });
     return { status: "SENT" };
